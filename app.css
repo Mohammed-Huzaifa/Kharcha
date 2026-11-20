@@ -263,7 +263,7 @@ button.row:active{background:var(--surface-2)}
 .btn.danger{color:var(--neg)}
 
 /* ---------- setup ---------- */
-.setup{position:fixed;inset:0;z-index:80;background:var(--bg);overflow-y:auto;-webkit-overflow-scrolling:touch}
+.setup{position:fixed;inset:0;z-index:35;background:var(--bg);overflow-y:auto;-webkit-overflow-scrolling:touch}
 .setup-in{max-width:520px;margin:0 auto;padding:calc(env(safe-area-inset-top) + 44px) 24px calc(env(safe-area-inset-bottom) + 24px);animation:rise .6s var(--ease)}
 .mark{display:block;width:64px;height:64px;transform:rotate(-4deg)}
 .setup h1{font-family:var(--serif);font-weight:400;font-size:52px;line-height:.98;letter-spacing:-.02em;margin:30px 0 16px}
@@ -291,3 +291,10 @@ button.row:active{background:var(--surface-2)}
 .e-body>*{flex-shrink:0}
 @media (max-height:700px){.e-amt .display.s1{font-size:46px}.e-amt .display.s2{font-size:38px}.e-prev{margin:6px 0 12px}.e-lbl{margin-bottom:6px}.cats{margin-top:10px}.cat{width:60px;gap:4px}.e-meta{margin-top:10px}.field,.datechip{height:42px}.sugs{margin-top:8px}.e-bottom{padding-top:6px}.key{height:46px}}
 @media (max-height:700px){.e-amt{padding-top:2px}.e-amt .display{font-size:52px}.key{height:44px}.save{height:50px}}
+.sync-hero{padding:18px 2px 22px}
+.sync-hero .tx-ic{width:50px;height:50px;border-radius:16px;margin-bottom:18px}
+.sync-hero h3{font-family:var(--serif);font-weight:400;font-size:34px;line-height:1.02;letter-spacing:-.01em}
+.sync-hero h3 em{color:var(--ink-2)}
+.sync-hero p{color:var(--ink-2);margin-top:10px;font-size:14.5px;line-height:1.5}
+#syncMsg.err{color:var(--neg)}
+.btn:disabled{opacity:.5}

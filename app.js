@@ -28,6 +28,7 @@ const ICONS = {
   arrowIn: '<path d="M17 7 7 17M7 8.5V17h8.5"/>',
   move: '<path d="M4 8h15m0 0-3.5-3.5M19 8l-3.5 3.5M20 16H5m0 0 3.5-3.5M5 16l3.5 3.5"/>',
   calendar: '<rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4"/>',
+  cloud: '<path d="M17.5 19H9a7 7 0 1 1 6.7-9h1.8a4.5 4.5 0 1 1 0 9Z"/>',
   wallet: '<path d="M19 7V5.5A1.5 1.5 0 0 0 17.5 4h-12A2.5 2.5 0 0 0 3 6.5v11A2.5 2.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V9a1.5 1.5 0 0 0-1.5-1.5H5.5A2.5 2.5 0 0 1 3 5"/><path d="M16 14h.01" stroke-width="2.6"/>',
   // categories
   utensils: '<path d="M3 2v7a2 2 0 0 0 2 2h4a2 2 0 0 0 2-2V2M7 2v20"/><path d="M21 15V2a5 5 0 0 0-5 5v6a2 2 0 0 0 2 2h3Zm0 0v7"/>',
@@ -121,15 +122,130 @@ function migrate(s) {
     s.v = 2;
   }
   s.dismiss = s.dismiss || {};
+  s.del = s.del || {};
   return s;
 }
 function load() {
   try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && Array.isArray(s.buckets) && Array.isArray(s.txns)) return migrate(s); } catch (e) {}
   return null;
 }
-function save() {
+function writeLocal() {
   try { localStorage.setItem(KEY, JSON.stringify(S)); }
   catch (e) { toast('Couldn’t save. Storage is blocked in this browser.'); }
+}
+function save() {
+  S.updatedAt = Date.now();
+  writeLocal();
+  if (sync.key) schedulePush();
+}
+const lsGet = k => { try { return localStorage.getItem(k); } catch (e) { return null; } };
+const lsSet = (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, String(v)); } catch (e) {} };
+
+/* ---------- cloud sync (api/sync.js) ---------- */
+const SKEY = 'kharcha.key', RKEY = 'kharcha.rev', DKEY = 'kharcha.dirty';
+const sync = {key: lsGet(SKEY), rev: +lsGet(RKEY) || 0, state: 'off', at: 0, busy: false, again: false, ver: 0, timer: null};
+const isDirty = () => lsGet(DKEY) === '1';
+function markDirty() { sync.ver++; lsSet(DKEY, '1'); }
+function schedulePush() { markDirty(); clearTimeout(sync.timer); sync.timer = setTimeout(syncNow, 600); }
+async function api(method, body) {
+  const r = await fetch('api/sync', {method, cache: 'no-store', headers: {'Content-Type': 'application/json', 'x-kharcha-key': sync.key}, body: body ? JSON.stringify(body) : undefined});
+  let json = null; try { json = await r.json(); } catch (e) {}
+  if (!json) throw new Error('unavailable');   // no sync server here (e.g. local preview)
+  return {status: r.status, json};
+}
+// Combine two copies of the data: newest version of each entry wins, deletions stick.
+function merge(a, b) {
+  a = migrate(JSON.parse(JSON.stringify(a))); b = migrate(JSON.parse(JSON.stringify(b)));
+  const cutoff = Date.now() - 180 * 864e5, del = {};
+  for (const [id, t] of Object.entries({...a.del, ...b.del})) if (t > cutoff) del[id] = t;
+  const byId = (xs, ys, ver) => {
+    const m = new Map(xs.map(x => [x.id, x]));
+    for (const y of ys) { const x = m.get(y.id); if (!x || ver(y) > ver(x)) m.set(y.id, y); }
+    return [...m.values()].filter(x => !del[x.id]);
+  };
+  const newer = (b.updatedAt || 0) > (a.updatedAt || 0) ? b : a;
+  const order = newer.buckets.map(x => x.id);
+  const buckets = byId(a.buckets, b.buckets, x => x.u || 0)
+    .sort((x, y) => { const i = order.indexOf(x.id), j = order.indexOf(y.id); return (i < 0 ? 1e9 : i) - (j < 0 ? 1e9 : j); });
+  const ids = new Set(buckets.map(x => x.id));
+  const txns = byId(a.txns, b.txns, x => x.u || x.t || 0).filter(t => ids.has(t.b) && (!t.to || ids.has(t.to)));
+  return {v: 2, buckets, txns, last: newer.last, lastBackup: Math.max(a.lastBackup || 0, b.lastBackup || 0) || null,
+    dismiss: {...a.dismiss, ...b.dismiss}, del, updatedAt: Math.max(a.updatedAt || 0, b.updatedAt || 0)};
+}
+async function syncNow() {
+  if (!sync.key) return;
+  if (sync.busy) { sync.again = true; return; }
+  sync.busy = true; setSync('syncing');
+  try {
+    for (let i = 0; i < 3; i++) {
+      const g = await api('GET');
+      if (g.status === 401) return setSync('badkey');
+      if (g.status === 503) return setSync('nostore');
+      if (g.status !== 200 && g.status !== 404) throw new Error('server');
+      const remote = g.status === 200 ? g.json : null;
+      if (remote && remote.rev !== sync.rev) {
+        S = S && isDirty() ? merge(S, remote.data) : migrate(remote.data);
+        writeLocal(); sync.rev = remote.rev; lsSet(RKEY, sync.rev);
+        onRemoteData();
+      }
+      if (!S || !isDirty()) break;
+      const sent = sync.ver;
+      const p = await api('PUT', {base: remote ? remote.rev : 0, data: S});
+      if (p.status === 409) continue;             // another device saved first: merge and retry
+      if (p.status === 401) return setSync('badkey');
+      if (p.status !== 200) throw new Error('server');
+      sync.rev = p.json.rev; lsSet(RKEY, sync.rev);
+      if (sync.ver === sent) lsSet(DKEY, null);
+      break;
+    }
+    sync.at = Date.now(); setSync('ok');
+  } catch (e) {
+    setSync(e.message === 'unavailable' ? 'nostore' : 'offline');
+  } finally {
+    sync.busy = false;
+    if (sync.again) { sync.again = false; syncNow(); }
+  }
+}
+function onRemoteData() {
+  if (!S) return;
+  if (!$('#setup').hidden) $('#setup').hidden = true;
+  if (!stack.includes($('#sh-entry'))) renderAll();
+}
+function setSync(s) {
+  sync.state = s;
+  if (S && ui.tab === 'settings') renderSettings();
+}
+function syncLabel() {
+  const ago = () => { const s = (Date.now() - sync.at) / 1000; return s < 60 ? 'just now' : s < 3600 ? `${Math.floor(s / 60)} min ago` : new Date(sync.at).toLocaleTimeString('en-IN', {hour: 'numeric', minute: '2-digit'}); };
+  return {ok: `Synced ${ago()}`, syncing: 'Syncing…', offline: 'Offline. Syncs when you’re back online', badkey: 'Passcode doesn’t match. Tap to fix', nostore: 'Cloud storage isn’t connected yet', off: 'Off'}[sync.state];
+}
+function openSync() {
+  $('#syncKey').value = '';
+  syncMsg(sync.state === 'badkey' ? 'The saved passcode doesn’t match. Enter the right one.' : '');
+  openSheet('#sh-sync');
+}
+function syncMsg(t, err) { const m = $('#syncMsg'); m.textContent = t; m.classList.toggle('err', !!err); }
+async function syncGo() {
+  const k = $('#syncKey').value.trim();
+  if (k.length < 6) { syncMsg('Use at least 6 characters.', true); shake($('#syncKey').closest('.frow')); return; }
+  const btn = $('#syncBtn'); btn.disabled = true; syncMsg('Connecting…');
+  sync.key = k; sync.rev = 0;
+  if (S) markDirty();
+  await syncNow();
+  btn.disabled = false;
+  if (sync.state === 'ok' && S) {
+    lsSet(SKEY, k); lsSet(RKEY, sync.rev);
+    closeSheet(); $('#setup').hidden = true; renderAll(); toast('Sync is on. Your data is safe online.');
+    return;
+  }
+  const st = sync.state;
+  sync.key = null; sync.state = 'off'; lsSet(RKEY, null);
+  syncMsg({ok: 'Nothing is saved with this passcode yet. Set up on your main phone first.', badkey: 'That passcode doesn’t match.', nostore: 'Cloud storage isn’t connected on Vercel yet.', offline: 'Couldn’t reach the server. Check your connection.'}[st] || 'Something went wrong. Try again.', true);
+}
+function syncOff() {
+  if (!confirm('Turn off sync on this device? Your data stays here and online.')) return;
+  sync.key = null; sync.state = 'off'; lsSet(SKEY, null); lsSet(RKEY, null); lsSet(DKEY, null);
+  renderSettings(); toast('Sync is off on this device');
 }
 
 let S = load();
@@ -368,6 +484,12 @@ function renderSettings() {
     </div>
     <div class="sec-h"><h2>Appearance</h2></div>
     <div class="seg full">${['auto', 'light', 'dark'].map(v => `<button class="${theme === v ? 'on' : ''}" data-act="theme" data-v="${v}">${v[0].toUpperCase() + v.slice(1)}</button>`).join('')}</div>
+    <div class="sec-h"><h2>Sync</h2></div>
+    <div class="group">${sync.key ? `
+      <button class="row set-row" data-act="sync-now"><span class="ic">${icon('cloud', 19)}</span><span class="lab">Sync now<small>${syncLabel()}</small></span></button>
+      <button class="row set-row" data-act="sync-off"><span class="ic">${icon('x', 18)}</span><span class="lab">Turn off on this device</span></button>` : `
+      <button class="row set-row" data-act="sync-open"><span class="ic">${icon('cloud', 19)}</span><span class="lab">Turn on sync<small>Keeps your data safe online and on every phone or link</small></span><span class="chev">${icon('chevR', 16)}</span></button>`}
+    </div>
     <div class="sec-h"><h2>Your data</h2></div>
     <div class="group">
       <button class="row set-row" data-act="export"><span class="ic">${icon('download', 19)}</span><span class="lab">Export backup<small>Last backup: ${lb}</small></span><span class="chev">${icon('chevR', 16)}</span></button>
@@ -539,7 +661,7 @@ function saveEntry() {
   const obj = {id: old ? old.id : uid(), k: e.k, b: e.from, a, n: $('#eNote').value.trim(), d: $('#eDate').value || today(), t: old ? old.t : Date.now()};
   if (e.k === 'mv') obj.to = e.to;
   if (e.k === 'out' && e.cat) obj.cat = e.cat;
-  if (old) S.txns[S.txns.indexOf(old)] = obj; else S.txns.push(obj);
+  if (old) { obj.u = Date.now(); S.txns[S.txns.indexOf(old)] = obj; } else S.txns.push(obj);
   if (e.k === 'out') S.last = e.from;
   save(); closeSheet(); renderAll();
   const b = bucket(e.from), left = bal(e.from);
@@ -550,6 +672,7 @@ function saveEntry() {
 function deleteEntry() {
   const undo = snapshot();
   S.txns = S.txns.filter(t => t.id !== ui.e.id);
+  S.del[ui.e.id] = Date.now();
   save(); closeSheet(); renderAll();
   toast('Entry deleted', undo);
 }
@@ -606,7 +729,7 @@ function createEnv() {
   if (!n) { shake($('#nName').closest('.frow')); $('#nName').focus(); return; }
   const a = parseAmt($('#nAmt').value), bu = parseAmt($('#nBudget').value), g = parseAmt($('#nGoal').value);
   if ([a, bu, g].some(x => isNaN(x) || x < 0)) { toast('Check the amounts'); return; }
-  const id = uid(), b = {id, n, c: ui.newC};
+  const id = uid(), b = {id, n, c: ui.newC, u: Date.now()};
   if (bu) b.budget = bu;
   if (g) b.goal = g;
   S.buckets.push(b);
@@ -619,6 +742,9 @@ function deleteEnv(id) {
   if (n && !confirm(`Delete “${b.n}” and its ${n} entr${n === 1 ? 'y' : 'ies'}?`)) return;
   const undo = snapshot();
   S.buckets = S.buckets.filter(x => x.id !== id);
+  const now = Date.now();
+  S.del[id] = now;
+  S.txns.forEach(t => { if (t.b === id || t.to === id) S.del[t.id] = now; });
   S.txns = S.txns.filter(t => t.b !== id && t.to !== id);
   if (ui.af === id) ui.af = null;
   if (ui.inf === id) ui.inf = null;
@@ -677,13 +803,13 @@ function finishSetup() {
     const n = ni.value.trim(); if (!n) continue;
     const a = parseAmt(ai.value);
     if (isNaN(a) || a < 0) { shake(row); return; }
-    const b = {id: uid(), n, c: row.dataset.c};
+    const b = {id: uid(), n, c: row.dataset.c, u: Date.now()};
     if (row.dataset.budget && a) b.budget = a;
     buckets.push(b);
     if (a) txns.push({id: uid(), k: 'in', b: b.id, a, n: 'Opening balance', d: today(), t: Date.now()});
   }
   if (!buckets.length) { toast('Add at least one envelope'); return; }
-  S = {v: 2, buckets, txns, last: buckets[buckets.length - 1].id, lastBackup: null, dismiss: {}};
+  S = {v: 2, buckets, txns, last: buckets[buckets.length - 1].id, lastBackup: null, dismiss: {}, del: {}};
   save(); $('#setup').hidden = true; shownTotal = null; renderAll();
 }
 
@@ -757,17 +883,22 @@ document.addEventListener('click', e => {
     case 'export': exportData(); break;
     case 'import': $('#file').click(); break;
     case 'erase':
-      if (!confirm('Erase all envelopes and entries from this device? Export a backup first if you might need them.')) break;
+      if (!confirm(sync.key ? 'Erase all envelopes and entries from this device AND the online copy? Export a backup first if you might need them.' : 'Erase all envelopes and entries from this device? Export a backup first if you might need them.')) break;
+      if (sync.key) { api('DELETE').catch(() => {}); sync.rev = 0; lsSet(RKEY, 0); lsSet(DKEY, null); }
       try { localStorage.removeItem(KEY); } catch (err) {}
       S = null; closeAll(); setTab('home'); openSetup(); break;
     case 'swatch':
-      if (ui.env) { bucket(ui.env).c = el.dataset.c; save(); renderAll(); }
+      if (ui.env) { const b = bucket(ui.env); b.c = el.dataset.c; b.u = Date.now(); save(); renderAll(); }
       else { ui.newC = el.dataset.c; $$('#envBody .swb').forEach(s => s.classList.toggle('on', s.dataset.c === ui.newC)); }
       break;
     case 'create-env': createEnv(); break;
     case 'del-env': deleteEnv(id); break;
     case 'setup-row': $('input', setupRow()).focus(); break;
     case 'setup-go': finishSetup(); break;
+    case 'sync-open': openSync(); break;
+    case 'sync-go': syncGo(); break;
+    case 'sync-now': sync.state === 'badkey' ? openSync() : syncNow(); break;
+    case 'sync-off': syncOff(); break;
   }
 });
 $('#scrim').addEventListener('click', closeSheet);
@@ -784,6 +915,7 @@ document.addEventListener('change', e => {
     if (isNaN(v) || v < 0) { shake(e.target.closest('.frow')); return; }
     if (v) b[f] = v; else delete b[f];
   }
+  b.u = Date.now();
   save(); renderAll();
 });
 // physical keyboard for the amount (handy on a laptop)
@@ -803,11 +935,17 @@ document.addEventListener('keydown', e => {
   $('#keypad').addEventListener('pointerdown', e => { if (e.target.closest('[data-k="del"]')) t = setTimeout(() => { ui.e.s = ''; renderAmt(); }, 450); });
   ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => $('#keypad').addEventListener(ev, () => clearTimeout(t)));
 })();
-document.addEventListener('visibilitychange', () => { if (!document.hidden && S && !stack.length) renderAll(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  if (S && !stack.length) renderAll();
+  if (sync.key) syncNow();
+});
+window.addEventListener('online', () => { if (sync.key) syncNow(); });
 
 /* ---------- boot ---------- */
 hydrateIcons();
 syncThemeColor();
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
-if (S) { save(); renderAll(); } else openSetup();
+if (S) { writeLocal(); renderAll(); } else openSetup();
+if (sync.key) syncNow();

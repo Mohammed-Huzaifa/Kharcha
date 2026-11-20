@@ -98,8 +98,25 @@
     <p class="foot">Monthly personal gets a monthly budget so you see a daily allowance. Budgets and savings goals can be changed any time.</p>
     <div class="setup-actions">
       <button class="btn pri" data-act="setup-go">Start tracking</button>
+      <button class="btn sec" data-act="sync-open" style="margin-top:10px">I already use Kharcha (sync)</button>
       <button class="btn txt" data-act="import">Restore from a backup file</button>
     </div>
+  </div>
+</section>
+
+<!-- Sync passcode -->
+<section class="sheet" id="sh-sync" role="dialog" aria-modal="true" aria-label="Sync">
+  <div class="grab"></div>
+  <div class="sheet-body">
+    <div class="e-top"><button class="ibtn" data-act="close" aria-label="Close"><span data-icon="x"></span></button><span class="sheet-title">Sync</span><span style="width:40px"></span></div>
+    <div class="sync-hero">
+      <span class="tx-ic" style="--c:#4E918C"><span data-icon="cloud"></span></span>
+      <h3>One passcode,<br><em>every device.</em></h3>
+      <p>Your data is saved online and loads on any phone or link. Use the same passcode everywhere. Don’t forget it.</p>
+    </div>
+    <div class="group"><label class="row frow"><span>Passcode</span><input class="bare r" id="syncKey" type="password" autocomplete="current-password" placeholder="6+ characters" enterkeyhint="go"></label></div>
+    <p class="foot" id="syncMsg"></p>
+    <button class="btn pri" id="syncBtn" style="margin-top:20px" data-act="sync-go">Turn on sync</button>
   </div>
 </section>
 
