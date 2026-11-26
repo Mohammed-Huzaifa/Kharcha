@@ -63,7 +63,9 @@
         <button data-act="e-mode" data-v="out">Spent</button>
         <button data-act="e-mode" data-v="in">Added</button>
         <button data-act="e-mode" data-v="mv">Move</button>
+        <button data-act="e-mode" data-v="loan">Lend</button>
       </div>
+      <span class="sheet-title" id="eTitle" hidden>Repayment</span>
       <button class="ibtn" id="eDel" data-act="del-entry" aria-label="Delete entry"><span data-icon="trash"></span></button>
     </div>
     <div class="e-amt"><div class="display" id="eAmt"></div><div class="e-prev" id="ePrev"></div></div>
@@ -103,6 +105,12 @@
     </div>
   </div>
 </section>
+
+<!-- Debt detail / list -->
+<section class="sheet" id="sh-debt" role="dialog" aria-modal="true" aria-label="Debt"><div class="grab"></div><div class="sheet-body" id="debtBody"></div></section>
+<section class="sheet" id="sh-debts" role="dialog" aria-modal="true" aria-label="Debts"><div class="grab"></div><div class="sheet-body" id="debtsBody"></div></section>
+<!-- Close envelope -->
+<section class="sheet" id="sh-close" role="dialog" aria-modal="true" aria-label="Close envelope"><div class="grab"></div><div class="sheet-body" id="closeBody"></div></section>
 
 <!-- Sync passcode -->
 <section class="sheet" id="sh-sync" role="dialog" aria-modal="true" aria-label="Sync">

@@ -1,5 +1,5 @@
 // Keeps the app working offline. Network-first so updates show up on next open.
-const V = 'kharcha-v4';
+const V = 'kharcha-v5';
 const FILES = ['./', 'index.html', 'app.css', 'app.js', 'manifest.webmanifest', 'icon.svg', 'icon-180.png', 'icon-192.png', 'icon-512.png', 'fonts/instrument-serif.woff2', 'fonts/instrument-serif-italic.woff2'];
 
 self.addEventListener('install', e => {

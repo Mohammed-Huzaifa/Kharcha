@@ -28,6 +28,9 @@ const ICONS = {
   arrowIn: '<path d="M17 7 7 17M7 8.5V17h8.5"/>',
   move: '<path d="M4 8h15m0 0-3.5-3.5M19 8l-3.5 3.5M20 16H5m0 0 3.5-3.5M5 16l3.5 3.5"/>',
   calendar: '<rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4"/>',
+  handshake: '<path d="m11 17 2 2a1 1 0 1 0 3-3"/><path d="m14 14 2.5 2.5a1 1 0 1 0 3-3l-3.88-3.88a3 3 0 0 0-4.24 0l-.88.88a1 1 0 1 1-3-3l2.81-2.81a5.79 5.79 0 0 1 7.06-.87l.47.28a2 2 0 0 0 1.42.25L21 4"/><path d="m21 3 1 11h-2M3 3 2 14l6.5 6.5a1 1 0 1 0 3-3M3 4h8"/>',
+  repay: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>',
+  pencil: '<path d="M16.5 4.5a2.1 2.1 0 0 1 3 3L8 19l-4 1 1-4Z"/>',
   cloud: '<path d="M17.5 19H9a7 7 0 1 1 6.7-9h1.8a4.5 4.5 0 1 1 0 9Z"/>',
   wallet: '<path d="M19 7V5.5A1.5 1.5 0 0 0 17.5 4h-12A2.5 2.5 0 0 0 3 6.5v11A2.5 2.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V9a1.5 1.5 0 0 0-1.5-1.5H5.5A2.5 2.5 0 0 1 3 5"/><path d="M16 14h.01" stroke-width="2.6"/>',
   // categories
@@ -77,6 +80,7 @@ function shiftYM(ym, n) { const [y, m] = ym.split('-').map(Number); return iso(n
 function ymLabel(ym, short) { const [y, m] = ym.split('-').map(Number); return new Date(y, m - 1, 1).toLocaleDateString('en-IN', short ? {month: 'long'} : {month: 'long', year: 'numeric'}); }
 function dim(ym) { const [y, m] = ym.split('-').map(Number); return new Date(y, m, 0).getDate(); }
 function daysLeft() { return dim(thisYM()) - new Date().getDate() + 1; }
+const dayWord = d => { const x = dayLabel(d); return x === 'Today' || x === 'Yesterday' ? x.toLowerCase() : x; };
 function dayLabel(d) {
   const t = today();
   if (d === t) return 'Today';
@@ -168,7 +172,7 @@ function merge(a, b) {
   const buckets = byId(a.buckets, b.buckets, x => x.u || 0)
     .sort((x, y) => { const i = order.indexOf(x.id), j = order.indexOf(y.id); return (i < 0 ? 1e9 : i) - (j < 0 ? 1e9 : j); });
   const ids = new Set(buckets.map(x => x.id));
-  const txns = byId(a.txns, b.txns, x => x.u || x.t || 0).filter(t => ids.has(t.b) && (!t.to || ids.has(t.to)));
+  const txns = byId(a.txns, b.txns, x => x.u || x.t || 0).filter(t => (t.b === 'self' || ids.has(t.b)) && (!t.to || t.to === 'self' || ids.has(t.to)));
   return {v: 2, buckets, txns, last: newer.last, lastBackup: Math.max(a.lastBackup || 0, b.lastBackup || 0) || null,
     dismiss: {...a.dismiss, ...b.dismiss}, del, updatedAt: Math.max(a.updatedAt || 0, b.updatedAt || 0)};
 }
@@ -252,19 +256,35 @@ let S = load();
 const ui = {tab: 'home', am: thisYM(), im: thisYM(), q: '', af: null, inf: null, e: null, env: null, newC: null, sugs: []};
 
 const bucket = id => S.buckets.find(b => b.id === id);
-const otherThan = id => (S.buckets.find(b => b.id !== id) || {}).id || null;
+const otherThan = id => (live().find(b => b.id !== id) || {}).id || null;
 function bal(id, skip) {
   let v = 0;
   for (const t of S.txns) {
     if (t.id === skip) continue;
     if (t.b === id) v += t.k === 'in' ? t.a : -t.a;
-    if (t.k === 'mv' && t.to === id) v += t.a;
+    if (t.to === id && t.k !== 'in') v += t.a;   // move, loan, repayment into this envelope
   }
   return v;
 }
 const spentIn = (id, ym) => S.txns.reduce((v, t) => v + (t.k === 'out' && (!id || t.b === id) && t.d.startsWith(ym) ? t.a : 0), 0);
-const addedIn = (id, ym) => S.txns.reduce((v, t) => v + (t.d.startsWith(ym) && ((t.k === 'in' && (!id || t.b === id)) || (id && t.k === 'mv' && t.to === id)) ? t.a : 0), 0);
+const addedIn = (id, ym) => S.txns.reduce((v, t) => v + (t.d.startsWith(ym) && ((t.k === 'in' && (!id || t.b === id)) || (id && t.k !== 'in' && t.k !== 'out' && t.to === id)) ? t.a : 0), 0);
 const totalBal = () => S.buckets.reduce((v, b) => v + bal(b.id), 0);
+const live = () => S.buckets.filter(b => !b.closed);
+const SELF = {id: 'self', n: 'You', c: '#8A857A'};
+const party = id => id === 'self' ? SELF : (bucket(id) || {id, n: '—', c: '#999'});
+const repaidOf = id => S.txns.reduce((v, t) => v + (t.k === 'repay' && t.loan === id ? t.a : 0), 0);
+const owing = l => l.a - repaidOf(l.id);
+const openLoans = () => S.txns.filter(t => t.k === 'loan' && owing(t) > 0);
+const hasOpenDebt = id => openLoans().some(l => l.b === id || l.to === id);
+function owesText(l) {
+  const lender = party(l.b).n, borrower = party(l.to).n;
+  return l.to === 'self' ? `You owe ${lender}` : l.b === 'self' ? `${borrower} owes you` : `${borrower} owes ${lender}`;
+}
+function debtTotals(id) {
+  let owes = 0, owed = 0;
+  for (const l of openLoans()) { const o = owing(l); if (l.to === id) owes += o; if (l.b === id) owed += o; }
+  return {owes, owed};
+}
 function nextColor() { const used = S ? S.buckets.map(b => b.c) : []; return PALETTE.find(c => !used.includes(c)) || PALETTE[used.length % PALETTE.length]; }
 
 // What an envelope's subtitle and progress bar should say
@@ -287,22 +307,39 @@ function envInfo(b) {
 
 /* ---------- shared row builders ---------- */
 function txRow(t, view) {
-  const b = bucket(t.b) || {n: '—', c: '#999'}, to = t.to && (bucket(t.to) || {n: '—'});
+  const b = party(t.b), to = t.to ? party(t.to) : null;
   let ic, title, sub, sign = '', cls = '';
+  const flow = () => { if (view && view === t.to) { sign = '+'; cls = 'pos'; } else if (view && view === t.b) sign = '−'; else cls = 'mut'; };
   if (t.k === 'out') {
     const c = catOf(t.cat); ic = c.i; sign = '−';
     title = t.n || (t.cat ? c.n : 'Expense');
     sub = t.cat && t.n ? `${c.n} · ${b.n}` : b.n;
   } else if (t.k === 'in') {
     ic = 'arrowIn'; title = t.n || 'Money added'; sub = b.n; sign = '+'; cls = 'pos';
+  } else if (t.k === 'mv') {
+    ic = 'move'; title = t.n || 'Moved'; sub = `${b.n} → ${to.n}`; flow();
+  } else if (t.k === 'loan') {
+    const o = owing(t);
+    ic = 'handshake';
+    title = t.n || (t.b === 'self' ? `You lent ${to.n}` : t.to === 'self' ? `You borrowed from ${b.n}` : `${b.n} lent ${to.n}`);
+    sub = `Loan · ${o > 0 ? `${rupees(o)} still owed` : 'repaid'}`; flow();
   } else {
-    ic = 'move'; title = t.n || 'Moved'; sub = `${b.n} → ${to.n}`;
-    if (view === t.to) { sign = '+'; cls = 'pos'; } else if (view === t.b) sign = '−'; else cls = 'mut';
+    ic = 'repay';
+    title = t.n || (t.b === 'self' ? `You repaid ${to.n}` : t.to === 'self' ? `${b.n} repaid you` : `${b.n} repaid ${to.n}`);
+    sub = `Repayment · ${b.n} → ${to.n}`; flow();
   }
-  return `<button class="row tx" data-act="edit" data-id="${t.id}" style="--c:${b.c}">
+  const c = t.b === 'self' && to ? to.c : b.c;
+  return `<button class="row tx" data-act="edit" data-id="${t.id}" style="--c:${c}">
     <span class="tx-ic">${icon(ic, 19)}</span>
     <span class="tx-main"><span class="tx-t">${esc(title)}</span><span class="tx-s">${esc(sub)}</span></span>
     <span class="tx-a ${cls}">${sign}${rupees(t.a)}</span></button>`;
+}
+function debtRow(l) {
+  const o = owing(l), rep = l.a - o, c = party(l.to === 'self' ? l.b : l.to).c;
+  return `<button class="row tx" data-act="debt" data-id="${l.id}" style="--c:${c}">
+    <span class="tx-ic">${icon('handshake', 19)}</span>
+    <span class="tx-main"><span class="tx-t wrap">${esc(owesText(l))}</span><span class="tx-s">${esc([rep ? `${rupees(rep)} of ${rupees(l.a)} repaid` : `Since ${dayWord(l.d)}`, l.n].filter(Boolean).join(' · '))}</span></span>
+    <span class="tx-a ${o ? '' : 'mut'}">${o ? rupees(o) : 'Repaid'}</span></button>`;
 }
 const sortTx = arr => arr.sort((a, b) => a.d < b.d ? 1 : a.d > b.d ? -1 : b.t - a.t);
 function grouped(arr, view) {
@@ -328,27 +365,29 @@ function monthSwitch(which, ym) {
 }
 function envChips(act, sel, allLabel) {
   return (allLabel ? `<button class="chip ${!sel ? 'on' : ''}" data-act="${act}" data-id="">${allLabel}</button>` : '') +
-    S.buckets.map(b => `<button class="chip ${sel === b.id ? 'on' : ''}" data-act="${act}" data-id="${b.id}" style="--c:${b.c}"><span class="sw"></span>${esc(b.n)}</button>`).join('');
+    live().map(b => `<button class="chip ${sel === b.id ? 'on' : ''}" data-act="${act}" data-id="${b.id}" style="--c:${b.c}"><span class="sw"></span>${esc(b.n)}</button>`).join('');
 }
 
 /* ---------- home ---------- */
 let shownTotal = null;
 function renderHome() {
-  const m = thisYM(), total = totalBal(), now = new Date();
-  const pos = S.buckets.map(b => ({b, v: Math.max(0, bal(b.id))})).filter(x => x.v > 0);
+  const m = thisYM(), total = totalBal(), now = new Date(), env = live();
+  const pos = env.map(b => ({b, v: Math.max(0, bal(b.id))})).filter(x => x.v > 0);
   const spentM = spentIn(null, m);
   const recent = sortTx(S.txns.slice()).slice(0, 6);
+  const debts = openLoans().sort((a, b) => b.t - a.t);
   $('#v-home').innerHTML = `
     <div class="top"><span>${now.toLocaleDateString('en-IN', {weekday: 'long', day: 'numeric', month: 'long'})}</span></div>
     <section class="hero">
       <div class="hero-l">Total balance</div>
       <div class="display ${total < 0 ? 'neg' : ''}" id="total"></div>
       ${pos.length ? `<div class="compo">${pos.map(x => `<i style="--c:${x.b.c};flex:${x.v}"></i>`).join('')}</div>` : ''}
-      <div class="hero-meta">${S.buckets.length} envelope${S.buckets.length === 1 ? '' : 's'} · ${spentM ? `${rupees(spentM)} spent in ${ymLabel(m, true)}` : `nothing spent yet in ${ymLabel(m, true)}`}</div>
+      <div class="hero-meta">${env.length} envelope${env.length === 1 ? '' : 's'} · ${spentM ? `${rupees(spentM)} spent in ${ymLabel(m, true)}` : `nothing spent yet in ${ymLabel(m, true)}`}</div>
     </section>
     ${banners()}
     <div class="sec-h"><h2>Envelopes</h2><button class="link" data-act="new-env">New</button></div>
-    <div class="group">${S.buckets.map(envRow).join('')}</div>
+    <div class="group">${env.map(envRow).join('')}</div>
+    ${debts.length ? `<div class="sec-h"><h2>Debts</h2><button class="link" data-act="debts">All</button></div><div class="group">${debts.map(debtRow).join('')}</div>` : ''}
     <div class="sec-h"><h2>Recent</h2>${S.txns.length ? '<button class="link" data-act="tab" data-v="activity">See all</button>' : ''}</div>
     ${recent.length ? `<div class="group">${recent.map(t => txRow(t)).join('')}</div>` : emptyBlock('Nothing logged yet', 'Tap + below to add your first expense.')}`;
   animateTotal($('#total'), total);
@@ -364,7 +403,7 @@ function envRow(b) {
 }
 function banners() {
   const m = thisYM();
-  return S.buckets.filter(b => {
+  return live().filter(b => {
     if (!b.budget || S.dismiss[m + ':' + b.id]) return false;
     const topped = S.txns.some(t => t.d.startsWith(m) && ((t.k === 'in' && t.b === b.id) || (t.k === 'mv' && t.to === b.id)));
     const older = S.txns.some(t => (t.b === b.id || t.to === b.id) && t.d < m + '-01');
@@ -476,12 +515,17 @@ function renderSettings() {
     <header class="page-h"><h1>Settings</h1></header>
     <div class="sec-h" style="margin-top:6px"><h2>Envelopes</h2></div>
     <div class="group">
-      ${S.buckets.map(b => `<button class="row set-row" data-act="env" data-id="${b.id}" style="--c:${b.c}">
+      ${live().map(b => `<button class="row set-row" data-act="env" data-id="${b.id}" style="--c:${b.c}">
         <span class="ic"><span class="sw"></span></span>
         <span class="lab">${esc(b.n)}<small>${b.budget ? `Budget ${rupees(b.budget)} a month` : b.goal ? `Goal ${rupees(b.goal)}` : 'No budget or goal'}</small></span>
         <span class="val">${money(bal(b.id))}</span><span class="chev">${icon('chevR', 16)}</span></button>`).join('')}
       <button class="row set-row" data-act="new-env"><span class="ic">${icon('plus', 18)}</span><span class="lab">New envelope</span></button>
     </div>
+    ${(() => {
+      const closed = S.buckets.filter(b => b.closed), loans = S.txns.filter(t => t.k === 'loan'), open = openLoans();
+      return (loans.length ? `<div class="sec-h"><h2>Debts</h2></div><div class="group"><button class="row set-row" data-act="debts"><span class="ic">${icon('handshake', 19)}</span><span class="lab">All debts<small>${open.length ? `${open.length} open · ${rupees(open.reduce((v, l) => v + owing(l), 0))} still owed` : 'All repaid'}</small></span><span class="chev">${icon('chevR', 16)}</span></button></div>` : '')
+        + (closed.length ? `<div class="sec-h"><h2>Closed envelopes</h2></div><div class="group">${closed.map(b => `<button class="row set-row" data-act="env" data-id="${b.id}" style="--c:${b.c}"><span class="ic"><span class="sw"></span></span><span class="lab">${esc(b.n)}<small>Closed ${new Date(b.closed).toLocaleDateString('en-IN', {day: 'numeric', month: 'short'})} · history kept</small></span><span class="chev">${icon('chevR', 16)}</span></button>`).join('')}</div>` : '');
+    })()}
     <div class="sec-h"><h2>Appearance</h2></div>
     <div class="seg full">${['auto', 'light', 'dark'].map(v => `<button class="${theme === v ? 'on' : ''}" data-act="theme" data-v="${v}">${v[0].toUpperCase() + v.slice(1)}</button>`).join('')}</div>
     <div class="sec-h"><h2>Sync</h2></div>
@@ -504,6 +548,8 @@ function renderAll() {
   if (!S) return;
   renderHome(); renderActivity(); renderInsights(); renderSettings();
   if (stack.includes($('#sh-env')) && ui.env) renderEnv();
+  if (stack.includes($('#sh-debt'))) renderDebt();
+  if (stack.includes($('#sh-debts'))) renderDebts();
 }
 
 /* ---------- sheets ---------- */
@@ -546,13 +592,13 @@ $$('.sheet').forEach(el => {
 });
 
 let toastT;
-function toast(msg, undo) {
+function toast(msg, action, label = 'Undo') {
   $('#toastMsg').textContent = msg;
   const b = $('#toastBtn');
-  b.hidden = !undo;
-  b.onclick = undo ? () => { undo(); hideToast(); } : null;
+  b.hidden = !action; b.textContent = label;
+  b.onclick = action ? () => { action(); if (label === 'Undo') hideToast(); } : null;
   $('#toast').classList.add('on');
-  clearTimeout(toastT); toastT = setTimeout(hideToast, undo ? 5000 : 3000);
+  clearTimeout(toastT); toastT = setTimeout(hideToast, action ? 5000 : 3000);
 }
 function hideToast() { $('#toast').classList.remove('on'); }
 function snapshot() {
@@ -567,8 +613,15 @@ $('#keypad').innerHTML = KEYS.map(k => `<button class="key" data-act="key" data-
 $('#eCats').innerHTML = CATS.map(c => `<button class="cat" data-act="e-cat" data-id="${c.id}"><span class="ic">${icon(c.i, 21)}</span>${c.s || c.n}</button>`).join('');
 
 function openEntry(t, preset = {}) {
-  const from = t ? t.b : (preset.from || [ui.env, S.last].find(id => id && bucket(id)) || S.buckets[0].id);
-  ui.e = {id: t ? t.id : null, k: t ? t.k : (preset.k || 'out'), from, to: t && t.to ? t.to : otherThan(from), cat: t ? t.cat || null : null, s: t ? String(t.a / 100) : ''};
+  const usable = id => id && (id === 'self' || (bucket(id) && !bucket(id).closed));
+  const from = t ? t.b : ([preset.from, ui.env, S.last].find(usable) || (live()[0] || S.buckets[0]).id);
+  const k = t ? t.k : (preset.k || 'out');
+  ui.e = {id: t ? t.id : null, k, from, to: t && t.to ? t.to : otherThan(from), cat: t ? t.cat || null : null,
+    s: t ? String(t.a / 100) : '', loan: t ? t.loan || null : preset.loan || null};
+  if (k === 'repay' && !t) {
+    const l = S.txns.find(x => x.id === preset.loan);
+    ui.e.from = l.to; ui.e.to = l.b; ui.e.s = String(owing(l) / 100);
+  }
   $('#eNote').value = t ? t.n : '';
   $('#eDate').value = t ? t.d : today();
   $('#eDel').style.visibility = t ? 'visible' : 'hidden';
@@ -577,13 +630,23 @@ function openEntry(t, preset = {}) {
 }
 const eAmt = () => ui.e.s ? Math.round(parseFloat(ui.e.s) * 100) || 0 : 0;
 function renderEntry() {
-  const e = ui.e;
+  const e = ui.e, repay = e.k === 'repay';
+  $('#eSeg').hidden = repay; $('#eTitle').hidden = !repay;
   $$('#eSeg button').forEach(b => b.classList.toggle('on', b.dataset.v === e.k));
   const keep = $$('#eEnv .chips').map(c => c.scrollLeft);
-  const chips = (act, sel, skip) => `<div class="chips">${S.buckets.filter(b => b.id !== skip).map(b => `<button class="chip ${sel === b.id ? 'on' : ''}" data-act="${act}" data-id="${b.id}" style="--c:${b.c}"><span class="sw"></span>${esc(b.n)}<small>${short(bal(b.id, e.id))}</small></button>`).join('')}</div>`;
-  $('#eEnv').innerHTML = e.k === 'mv'
-    ? `<div class="e-lbl">From</div>${chips('e-from', e.from)}<div class="e-lbl">To</div>${chips('e-to', e.to, e.from)}`
-    : `<div class="e-lbl">${e.k === 'in' ? 'Add to' : 'Spend from'}</div>${chips('e-from', e.from)}`;
+  const pool = S.buckets.filter(b => !b.closed || b.id === e.from || b.id === e.to);
+  const selfChip = (act, sel) => `<button class="chip ${sel === 'self' ? 'on' : ''}" data-act="${act}" data-id="self" style="--c:${SELF.c}"><span class="sw"></span>You<small>own money</small></button>`;
+  const chips = (act, sel, skip, withSelf) => `<div class="chips">${withSelf ? selfChip(act, sel) : ''}${pool.filter(b => b.id !== skip).map(b => `<button class="chip ${sel === b.id ? 'on' : ''}" data-act="${act}" data-id="${b.id}" style="--c:${b.c}"><span class="sw"></span>${esc(b.n)}<small>${short(bal(b.id, e.id))}</small></button>`).join('')}</div>`;
+  if (repay) {
+    const l = S.txns.find(x => x.id === e.loan), p = party(l.to), q = party(l.b);
+    $('#eEnv').innerHTML = `<div class="route"><span class="sw" style="--c:${p.c}"></span>${esc(p.n)}<span class="mut">pays back</span>${esc(q.n)}<span class="sw" style="--c:${q.c}"></span></div>`;
+  } else if (e.k === 'mv') {
+    $('#eEnv').innerHTML = `<div class="e-lbl">From</div>${chips('e-from', e.from)}<div class="e-lbl">To</div>${chips('e-to', e.to, e.from)}`;
+  } else if (e.k === 'loan') {
+    $('#eEnv').innerHTML = `<div class="e-lbl">Lend from</div>${chips('e-from', e.from, null, true)}<div class="e-lbl">Lend to · they’ll owe it</div>${chips('e-to', e.to, e.from, e.from !== 'self')}`;
+  } else {
+    $('#eEnv').innerHTML = `<div class="e-lbl">${e.k === 'in' ? 'Add to' : 'Spend from'}</div>${chips('e-from', e.from)}`;
+  }
   $$('#eEnv .chips').forEach((c, i) => {
     c.scrollLeft = keep[i] || 0;
     const on = $('.chip.on', c); if (!on) return;
@@ -599,7 +662,7 @@ function renderAmt() {
   const el = $('#eAmt');
   el.innerHTML = `<span class="cur">₹</span>${s ? nf.format(Number(i || 0)) : '<span class="ph">0</span>'}${d !== undefined ? `<span class="dec">.${d}</span>` : ''}<span class="caret"></span>`;
   el.className = 'display' + (s.length > 8 ? ' s2' : s.length > 6 ? ' s1' : '');
-  const a = eAmt(), from = bucket(e.from), bf = bal(e.from, e.id);
+  const a = eAmt(), from = party(e.from), bf = e.from === 'self' ? 0 : bal(e.from, e.id);
   let prev = '';
   if (e.k === 'out') {
     const after = bf - a;
@@ -610,14 +673,22 @@ function renderAmt() {
     }
   } else if (e.k === 'in') {
     prev = `${esc(from.n)} · ${money(bf)} → <b>${money(bf + a)}</b>`;
+  } else if (e.k === 'loan') {
+    const to = e.to && party(e.to);
+    prev = to ? `${esc(to.id === 'self' ? 'You' : to.n)} will owe ${esc(from.id === 'self' ? 'you' : from.n)} <b>${rupees(a)}</b>` : 'Pick who gets the money';
+  } else if (e.k === 'repay') {
+    const l = S.txns.find(x => x.id === e.loan), old = e.id ? (S.txns.find(x => x.id === e.id) || {a: 0}).a : 0;
+    const left = owing(l) + old;
+    prev = a > left ? `<span class="neg">Only ${rupees(left)} is owed</span>` : `<b>${rupees(left - a)}</b> left to repay after this`;
   } else {
-    const to = bucket(e.to);
+    const to = e.to && party(e.to);
     prev = to ? `${esc(from.n)} <b>${money(bf - a)}</b> · ${esc(to.n)} <b>${money(bal(to.id, e.id) + a)}</b>` : '';
+    if (bf > 0 && a !== bf) prev += `<br><button class="sug inline" data-act="e-all">Move all ${rupees(bf)}</button>`;
   }
   $('#ePrev').innerHTML = prev;
   const btn = $('#eSave');
   btn.disabled = !a;
-  btn.textContent = a ? `${e.id ? 'Update' : e.k === 'out' ? 'Save' : e.k === 'in' ? 'Add' : 'Move'} ${rupees(a)}` : 'Enter an amount';
+  btn.textContent = a ? `${e.id ? 'Update' : {out: 'Save', in: 'Add', mv: 'Move', loan: 'Lend', repay: 'Repay'}[e.k]} ${rupees(a)}` : 'Enter an amount';
 }
 function renderDate() {
   const d = $('#eDate').value || today();
@@ -655,27 +726,116 @@ function pressKey(k) {
 function saveEntry() {
   const e = ui.e, a = eAmt();
   if (!(a > 0)) { shake($('#eAmt')); return; }
-  if (e.k === 'mv' && (!e.to || e.to === e.from)) { toast('Pick a different envelope to move to'); return; }
-  const undo = snapshot();
+  if ((e.k === 'mv' || e.k === 'loan') && (!e.to || e.to === e.from)) { toast(e.k === 'loan' ? 'Pick who the money goes to' : 'Pick a different envelope to move to'); return; }
   const old = e.id && S.txns.find(t => t.id === e.id);
+  let loan = null;
+  if (e.k === 'repay') {
+    loan = S.txns.find(t => t.id === e.loan);
+    const left = owing(loan) + (old ? old.a : 0);
+    if (a > left) { toast(`Only ${rupees(left)} is owed`); return; }
+  }
+  if (e.k === 'loan' && old) { const r = repaidOf(old.id); if (a < r) { toast(`${rupees(r)} is already repaid, so the loan can’t be less`); return; } }
+  const undo = snapshot();
   const obj = {id: old ? old.id : uid(), k: e.k, b: e.from, a, n: $('#eNote').value.trim(), d: $('#eDate').value || today(), t: old ? old.t : Date.now()};
-  if (e.k === 'mv') obj.to = e.to;
+  if (e.k === 'mv' || e.k === 'loan') obj.to = e.to;
+  if (e.k === 'repay') { obj.b = loan.to; obj.to = loan.b; obj.loan = loan.id; }
   if (e.k === 'out' && e.cat) obj.cat = e.cat;
   if (old) { obj.u = Date.now(); S.txns[S.txns.indexOf(old)] = obj; } else S.txns.push(obj);
   if (e.k === 'out') S.last = e.from;
   save(); closeSheet(); renderAll();
-  const b = bucket(e.from), left = bal(e.from);
-  const msg = e.k === 'out' ? (left < 0 ? `${b.n} is overspent by ${rupees(-left)}` : `${rupees(left)} left in ${b.n}`)
-    : e.k === 'in' ? `${b.n} is now ${rupees(left)}` : `Moved ${rupees(a)} to ${bucket(e.to).n}`;
-  toast(old ? 'Entry updated' : msg, undo);
+  let msg;
+  if (old) msg = 'Entry updated';
+  else if (e.k === 'out') { const b = bucket(e.from), left = bal(e.from); msg = left < 0 ? `${b.n} is overspent by ${rupees(-left)}` : `${rupees(left)} left in ${b.n}`; }
+  else if (e.k === 'in') msg = `${bucket(e.from).n} is now ${rupees(bal(e.from))}`;
+  else if (e.k === 'mv') msg = `Moved ${rupees(a)} to ${party(e.to).n}`;
+  else if (e.k === 'loan') msg = `${owesText(obj)} ${rupees(a)}`;
+  else { const o = owing(loan); msg = o ? `${rupees(o)} left to repay` : 'Debt fully repaid'; }
+  // an envelope that just hit exactly ₹0 can be closed in one tap
+  const empty = old ? null : [obj.b, obj.to].map(id => id && id !== 'self' && bucket(id))
+    .find(b => b && !b.closed && !b.budget && bal(b.id) === 0 && !hasOpenDebt(b.id));
+  if (empty) toast(`${empty.n} is now ₹0`, () => closeEnvNow(empty.id), 'Close it');
+  else toast(msg, undo);
 }
 function deleteEntry() {
-  const undo = snapshot();
-  S.txns = S.txns.filter(t => t.id !== ui.e.id);
-  S.del[ui.e.id] = Date.now();
+  const t = S.txns.find(x => x.id === ui.e.id);
+  const reps = t && t.k === 'loan' ? S.txns.filter(x => x.k === 'repay' && x.loan === t.id) : [];
+  if (reps.length && !confirm(`This loan has ${reps.length} repayment${reps.length > 1 ? 's' : ''}. Delete them too?`)) return;
+  const undo = snapshot(), now = Date.now(), ids = new Set([ui.e.id, ...reps.map(r => r.id)]);
+  S.txns = S.txns.filter(x => !ids.has(x.id));
+  ids.forEach(id => { S.del[id] = now; });
   save(); closeSheet(); renderAll();
-  toast('Entry deleted', undo);
+  toast(reps.length ? 'Loan and its repayments deleted' : 'Entry deleted', undo);
 }
+
+/* ---------- debts ---------- */
+function openDebt(id) { ui.debt = id; renderDebt(); openSheet('#sh-debt'); }
+function renderDebt() {
+  const l = S.txns.find(t => t.id === ui.debt && t.k === 'loan');
+  if (!l) { if (stack[stack.length - 1] === $('#sh-debt')) closeSheet(); return; }
+  const o = owing(l), rp = l.a - o, c = party(l.to === 'self' ? l.b : l.to).c;
+  const reps = sortTx(S.txns.filter(t => t.k === 'repay' && t.loan === l.id));
+  $('#debtBody').innerHTML = `
+    <div class="e-top"><button class="ibtn" data-act="close" aria-label="Close">${icon('x')}</button><span class="sheet-title">Debt</span><button class="ibtn" data-act="edit" data-id="${l.id}" aria-label="Edit loan">${icon('pencil', 18)}</button></div>
+    <div class="env-hero" style="--c:${c}">
+      <div class="env-hero-n"><span class="sw"></span>${esc(owesText(l))}</div>
+      <div class="display">${moneyHTML(o)}</div>
+      <div class="env-hero-s">${o ? 'still owed' : 'Fully repaid'}${l.n ? ` · ${esc(l.n)}` : ''}</div>
+      <div class="prog"><i style="width:${(rp / l.a * 100).toFixed(1)}%"></i></div>
+      <div class="prog-l"><span>${rupees(rp)} of ${rupees(l.a)} repaid</span><span>Lent ${dayWord(l.d)}</span></div>
+    </div>
+    ${o ? `<button class="btn pri" style="margin-top:22px" data-act="repay" data-id="${l.id}">Record a repayment</button>` : ''}
+    <div class="sec-h"><h2>History</h2></div>
+    <div class="group">${[...reps, l].map(t => txRow(t)).join('')}</div>`;
+}
+function openDebts() { renderDebts(); openSheet('#sh-debts'); }
+function renderDebts() {
+  const all = S.txns.filter(t => t.k === 'loan').sort((a, b) => b.t - a.t);
+  const open = all.filter(l => owing(l) > 0), done = all.filter(l => owing(l) <= 0);
+  const sum = open.reduce((v, l) => v + owing(l), 0);
+  $('#debtsBody').innerHTML = `
+    <div class="e-top"><button class="ibtn" data-act="close" aria-label="Close">${icon('x')}</button><span class="sheet-title">Debts</span><button class="ibtn" data-act="add-loan" aria-label="New loan">${icon('plus')}</button></div>
+    <div class="env-hero"><div class="hero-l">Still owed</div><div class="display">${moneyHTML(sum)}</div><div class="env-hero-s">${open.length} open debt${open.length === 1 ? '' : 's'}</div></div>
+    <div style="margin-top:18px">${open.length ? `<div class="group">${open.map(debtRow).join('')}</div>` : emptyBlock('No open debts', 'Tap + then Lend to lend between envelopes, or to put in your own money.', 'handshake')}</div>
+    ${done.length ? `<div class="sec-h"><h2>Repaid</h2></div><div class="group">${done.map(debtRow).join('')}</div>` : ''}`;
+}
+
+/* ---------- closing an envelope ---------- */
+function startClose(id) {
+  const b = bucket(id);
+  if (hasOpenDebt(id)) { toast(`Settle ${b.n}’s debts first`); return; }
+  const v = bal(id);
+  if (v === 0) { closeEnvNow(id); return; }
+  const others = live().filter(x => x.id !== id);
+  if (!others.length) { toast('Add another envelope to move the money into'); return; }
+  ui.close = {id, to: others[0].id};
+  renderClose(); openSheet('#sh-close');
+}
+function renderClose() {
+  const {id, to} = ui.close, b = bucket(id), v = bal(id);
+  $('#closeBody').innerHTML = `
+    <div class="e-top"><button class="ibtn" data-act="close" aria-label="Close">${icon('x')}</button><span class="sheet-title">Close envelope</span><span style="width:40px"></span></div>
+    <div class="sync-hero"><span class="tx-ic" style="--c:${b.c}">${icon('wallet', 22)}</span>
+      <h3>${v > 0 ? `Move the last ${rupees(v)}<br><em>out of ${esc(b.n)}.</em>` : `${esc(b.n)} is short<br><em>by ${rupees(-v)}.</em>`}</h3>
+      <p>${v > 0 ? 'Pick where it goes.' : 'Pick which envelope covers it.'} Then ${esc(b.n)} closes. Its history stays in Activity, and you can reopen it from Settings.</p></div>
+    <div class="e-lbl">${v > 0 ? 'Move to' : 'Cover from'}</div>
+    <div class="chips">${live().filter(x => x.id !== id).map(x => `<button class="chip ${x.id === to ? 'on' : ''}" data-act="close-to" data-id="${x.id}" style="--c:${x.c}"><span class="sw"></span>${esc(x.n)}<small>${short(bal(x.id))}</small></button>`).join('')}</div>
+    <button class="btn pri" style="margin-top:24px" data-act="close-go">${v > 0 ? `Move ${rupees(v)} & close` : `Cover ${rupees(-v)} & close`}</button>`;
+}
+function closeGo() {
+  const {id, to} = ui.close, b = bucket(id), v = bal(id), undo = snapshot();
+  if (v > 0) S.txns.push({id: uid(), k: 'mv', b: id, to, a: v, n: `Closed ${b.n}`, d: today(), t: Date.now()});
+  else if (v < 0) S.txns.push({id: uid(), k: 'mv', b: to, to: id, a: -v, n: `Covered ${b.n} before closing`, d: today(), t: Date.now()});
+  b.closed = Date.now(); b.u = Date.now();
+  afterClose(b, undo);
+}
+function closeEnvNow(id) { const b = bucket(id), undo = snapshot(); b.closed = Date.now(); b.u = Date.now(); afterClose(b, undo); }
+function afterClose(b, undo) {
+  if (S.last === b.id) S.last = null;
+  if (ui.af === b.id) ui.af = null;
+  if (ui.inf === b.id) ui.inf = null;
+  save(); closeAll(); renderAll(); toast(`${b.n} closed. Its history is kept.`, undo);
+}
+function reopenEnv(id) { const b = bucket(id); delete b.closed; b.u = Date.now(); save(); renderAll(); toast(`${b.n} reopened`); }
 
 /* ---------- envelope sheet ---------- */
 function openEnv(id) {
@@ -702,17 +862,20 @@ function renderEnv() {
     return;
   }
   const b = bucket(ui.env); if (!b) { closeSheet(); return; }
-  const v = bal(b.id), m = thisYM(), info = envInfo(b);
+  const v = bal(b.id), m = thisYM(), info = b.closed ? {sub: `Closed ${new Date(b.closed).toLocaleDateString('en-IN', {day: 'numeric', month: 'short', year: 'numeric'})} · history kept`, pct: null} : envInfo(b), dt = debtTotals(b.id);
   const txs = sortTx(S.txns.filter(t => t.b === b.id || t.to === b.id));
   body.innerHTML = `
-    <div class="e-top"><button class="ibtn" data-act="close" aria-label="Close">${icon('x')}</button><span></span><button class="ibtn" data-act="add-to" data-id="${b.id}" aria-label="Add entry here">${icon('plus')}</button></div>
+    <div class="e-top"><button class="ibtn" data-act="close" aria-label="Close">${icon('x')}</button><span></span>${b.closed ? '<span style="width:40px"></span>' : `<button class="ibtn" data-act="add-to" data-id="${b.id}" aria-label="Add entry here">${icon('plus')}</button>`}</div>
     <div class="env-hero" style="--c:${b.c}">
       <div class="env-hero-n"><span class="sw"></span>${esc(b.n)}</div>
       <div class="display ${v < 0 ? 'neg' : ''}">${moneyHTML(v)}</div>
       <div class="env-hero-s">${esc(info.sub)}</div>
       ${info.pct !== null ? `<div class="prog ${info.over ? 'over' : ''}"><i style="width:${Math.min(100, info.pct * 100).toFixed(1)}%"></i></div><div class="prog-l"><span>${info.l}</span><span>${info.r}</span></div>` : ''}
     </div>
+    ${(dt.owes || dt.owed) ? `<div class="debt-pills">${dt.owes ? `<button class="pill-s neg" data-act="debts">Owes ${rupees(dt.owes)}</button>` : ''}${dt.owed ? `<button class="pill-s pos" data-act="debts">Is owed ${rupees(dt.owed)}</button>` : ''}</div>` : ''}
     <div class="stats">${stat(`Spent in ${ymLabel(m, true)}`, spentIn(b.id, m))}${stat(`Added in ${ymLabel(m, true)}`, addedIn(b.id, m))}</div>
+    ${b.closed ? `<button class="btn sec" style="margin-top:12px" data-act="reopen-env" data-id="${b.id}">Reopen envelope</button>`
+      : `<div class="acts"><button class="btn sec" data-act="move-from" data-id="${b.id}">Move money</button><button class="btn sec" data-act="close-env" data-id="${b.id}">Close envelope</button></div>`}
     <div class="sec-h"><h2>Details</h2></div>
     <div class="group">
       <label class="row frow"><span>Name</span><input class="bare r" data-ef="n" value="${esc(b.n)}" maxlength="40"></label>
@@ -737,7 +900,7 @@ function createEnv() {
   save(); closeSheet(); renderAll(); toast(`${n} created`);
 }
 function deleteEnv(id) {
-  if (S.buckets.length === 1) { toast('Keep at least one envelope'); return; }
+  if (!bucket(id).closed && live().length === 1) { toast('Keep at least one envelope'); return; }
   const b = bucket(id), n = S.txns.filter(t => t.b === id || t.to === id).length;
   if (n && !confirm(`Delete “${b.n}” and its ${n} entr${n === 1 ? 'y' : 'ies'}?`)) return;
   const undo = snapshot();
@@ -846,11 +1009,23 @@ document.addEventListener('click', e => {
     case 'add-to': openEntry(null, {from: id}); break;
     case 'close': closeSheet(); break;
     case 'e-mode':
-      if (el.dataset.v === 'mv' && S.buckets.length < 2) { toast('Add another envelope to move money'); break; }
+      if (el.dataset.v === 'mv' && live().length < 2) { toast('Add another envelope to move money'); break; }
       ui.e.k = el.dataset.v;
+      if (ui.e.k !== 'loan' && ui.e.from === 'self') ui.e.from = (live()[0] || {}).id;
+      if (ui.e.k !== 'loan' && ui.e.to === 'self') ui.e.to = null;
       if (!ui.e.to || ui.e.to === ui.e.from) ui.e.to = otherThan(ui.e.from);
       renderEntry(); break;
     case 'e-from': ui.e.from = id; if (ui.e.to === id) ui.e.to = otherThan(id); renderEntry(); break;
+    case 'e-all': ui.e.s = String(bal(ui.e.from, ui.e.id) / 100); renderAmt(); break;
+    case 'debt': openDebt(id); break;
+    case 'debts': openDebts(); break;
+    case 'repay': openEntry(null, {k: 'repay', loan: id}); break;
+    case 'add-loan': openEntry(null, {k: 'loan'}); break;
+    case 'move-from': openEntry(null, {k: 'mv', from: id}); break;
+    case 'close-env': startClose(id); break;
+    case 'close-to': ui.close.to = id; renderClose(); break;
+    case 'close-go': closeGo(); break;
+    case 'reopen-env': reopenEnv(id); break;
     case 'e-to': ui.e.to = id; renderEntry(); break;
     case 'e-cat': ui.e.cat = ui.e.cat === id ? null : id; $$('#eCats .cat').forEach(c => c.classList.toggle('on', c.dataset.id === ui.e.cat)); renderSugs(); break;
     case 'key': pressKey(el.dataset.k); break;
