@@ -31,6 +31,8 @@ const ICONS = {
   handshake: '<path d="m11 17 2 2a1 1 0 1 0 3-3"/><path d="m14 14 2.5 2.5a1 1 0 1 0 3-3l-3.88-3.88a3 3 0 0 0-4.24 0l-.88.88a1 1 0 1 1-3-3l2.81-2.81a5.79 5.79 0 0 1 7.06-.87l.47.28a2 2 0 0 0 1.42.25L21 4"/><path d="m21 3 1 11h-2M3 3 2 14l6.5 6.5a1 1 0 1 0 3-3M3 4h8"/>',
   repay: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>',
   pencil: '<path d="M16.5 4.5a2.1 2.1 0 0 1 3 3L8 19l-4 1 1-4Z"/>',
+  reset: '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>',
+  check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
   cloud: '<path d="M17.5 19H9a7 7 0 1 1 6.7-9h1.8a4.5 4.5 0 1 1 0 9Z"/>',
   wallet: '<path d="M19 7V5.5A1.5 1.5 0 0 0 17.5 4h-12A2.5 2.5 0 0 0 3 6.5v11A2.5 2.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V9a1.5 1.5 0 0 0-1.5-1.5H5.5A2.5 2.5 0 0 1 3 5"/><path d="M16 14h.01" stroke-width="2.6"/>',
   // categories
@@ -127,6 +129,8 @@ function migrate(s) {
   }
   s.dismiss = s.dismiss || {};
   s.del = s.del || {};
+  s.resets = s.resets || {};
+  s.reports = s.reports || {};
   return s;
 }
 function load() {
@@ -174,7 +178,7 @@ function merge(a, b) {
   const ids = new Set(buckets.map(x => x.id));
   const txns = byId(a.txns, b.txns, x => x.u || x.t || 0).filter(t => (t.b === 'self' || ids.has(t.b)) && (!t.to || t.to === 'self' || ids.has(t.to)));
   return {v: 2, buckets, txns, last: newer.last, lastBackup: Math.max(a.lastBackup || 0, b.lastBackup || 0) || null,
-    dismiss: {...a.dismiss, ...b.dismiss}, del, updatedAt: Math.max(a.updatedAt || 0, b.updatedAt || 0)};
+    dismiss: {...a.dismiss, ...b.dismiss}, resets: {...a.resets, ...b.resets}, reports: {...a.reports, ...b.reports}, del, updatedAt: Math.max(a.updatedAt || 0, b.updatedAt || 0)};
 }
 async function syncNow() {
   if (!sync.key) return;
@@ -261,7 +265,7 @@ function bal(id, skip) {
   let v = 0;
   for (const t of S.txns) {
     if (t.id === skip) continue;
-    if (t.b === id) v += t.k === 'in' ? t.a : -t.a;
+    if (t.b === id) v += t.k === 'in' || t.k === 'adj' ? t.a : -t.a;
     if (t.to === id && t.k !== 'in') v += t.a;   // move, loan, repayment into this envelope
   }
   return v;
@@ -323,6 +327,8 @@ function txRow(t, view) {
     ic = 'handshake';
     title = t.n || (t.b === 'self' ? `You lent ${to.n}` : t.to === 'self' ? `You borrowed from ${b.n}` : `${b.n} lent ${to.n}`);
     sub = `Loan · ${o > 0 ? `${rupees(o)} still owed` : 'repaid'}`; flow();
+  } else if (t.k === 'adj') {
+    ic = 'reset'; title = t.n || 'Adjustment'; sub = `Reset · ${b.n}`; sign = t.a < 0 ? '−' : '+'; cls = 'mut';
   } else {
     ic = 'repay';
     title = t.n || (t.b === 'self' ? `You repaid ${to.n}` : t.to === 'self' ? `${b.n} repaid you` : `${b.n} repaid ${to.n}`);
@@ -402,17 +408,16 @@ function envRow(b) {
   </button>`;
 }
 function banners() {
-  const m = thisYM();
-  return live().filter(b => {
-    if (!b.budget || S.dismiss[m + ':' + b.id]) return false;
-    const topped = S.txns.some(t => t.d.startsWith(m) && ((t.k === 'in' && t.b === b.id) || (t.k === 'mv' && t.to === b.id)));
-    const older = S.txns.some(t => (t.b === b.id || t.to === b.id) && t.d < m + '-01');
-    return !topped && older;
-  }).map(b => `<div class="banner" style="--c:${b.c}">
-      <span class="tx-ic">${icon('calendar', 19)}</span>
-      <div><b>New month for ${esc(b.n)}</b><p>Add this month’s ${rupees(b.budget)} budget? ${rupees(bal(b.id))} is left over from last month.</p>
-      <div class="banner-a"><button class="pill pri" data-act="refill" data-id="${b.id}">Add ${rupees(b.budget)}</button><button class="pill" data-act="dismiss" data-id="${b.id}">Not now</button></div></div>
-    </div>`).join('');
+  const m = thisYM(), prev = shiftYM(m, -1);
+  if (S.dismiss[m + ':nm'] || !S.txns.some(t => t.d < m + '-01')) return '';
+  const resetDone = (S.resets || {})[m], reported = (S.reports || {})[prev];
+  if (resetDone && reported) return '';
+  const text = [!resetDone && 'reset your envelopes for the new month', !reported && `download ${ymLabel(prev, true)}’s expenses`].filter(Boolean).join(', and ');
+  return `<div class="banner" style="--c:#4E918C">
+    <span class="tx-ic">${icon('calendar', 19)}</span>
+    <div><b>${ymLabel(m, true)} has started</b><p>${text.charAt(0).toUpperCase() + text.slice(1)}.</p>
+    <div class="banner-a">${!resetDone ? '<button class="pill pri" data-act="reset-open">Reset envelopes</button>' : ''}${!reported ? `<button class="pill ${resetDone ? 'pri' : ''}" data-act="report" data-m="${prev}">Download ${ymLabel(prev, true)}</button>` : ''}<button class="pill" data-act="dismiss-nm">Later</button></div></div>
+  </div>`;
 }
 function animateTotal(el, to) {
   const from = shownTotal; shownTotal = to;
@@ -491,6 +496,8 @@ function renderInsights() {
       <div class="bars">${bars}${total ? `<div class="avg" style="bottom:${Math.min(100, avg / max * 100)}%"><span>avg ${rupees(Math.round(avg / 100) * 100)}/day</span></div>` : ''}</div>
       <div class="bars-x"><span>1</span><span>${Math.ceil(n / 2)}</span><span>${n}</span></div>
     </div>
+    ${m < cur ? `<button class="btn sec dl" data-act="report" data-m="${m}">${icon('download', 18)}Download ${ymLabel(m, true)} report</button>`
+      : `<p class="note">${ymLabel(m, true)}’s report will be ready to download on 1 ${ymLabel(shiftYM(m, 1), true)}.</p>`}
     <div class="sec-h"><h2>By category</h2></div>
     ${cats.length ? `<div class="group">${cats.map(([k, v]) => {
       const c = catOf(k), pct = v / total;
@@ -520,6 +527,7 @@ function renderSettings() {
         <span class="lab">${esc(b.n)}<small>${b.budget ? `Budget ${rupees(b.budget)} a month` : b.goal ? `Goal ${rupees(b.goal)}` : 'No budget or goal'}</small></span>
         <span class="val">${money(bal(b.id))}</span><span class="chev">${icon('chevR', 16)}</span></button>`).join('')}
       <button class="row set-row" data-act="new-env"><span class="ic">${icon('plus', 18)}</span><span class="lab">New envelope</span></button>
+      <button class="row set-row" data-act="reset-open"><span class="ic">${icon('reset', 18)}</span><span class="lab">Reset envelopes<small>Start a month fresh</small></span><span class="chev">${icon('chevR', 16)}</span></button>
     </div>
     ${(() => {
       const closed = S.buckets.filter(b => b.closed), loans = S.txns.filter(t => t.k === 'loan'), open = openLoans();
@@ -536,6 +544,7 @@ function renderSettings() {
     </div>
     <div class="sec-h"><h2>Your data</h2></div>
     <div class="group">
+      <button class="row set-row" data-act="reports"><span class="ic">${icon('chart', 19)}</span><span class="lab">Monthly reports<small>Download any finished month as a spreadsheet</small></span><span class="chev">${icon('chevR', 16)}</span></button>
       <button class="row set-row" data-act="export"><span class="ic">${icon('download', 19)}</span><span class="lab">Export backup<small>Last backup: ${lb}</small></span><span class="chev">${icon('chevR', 16)}</span></button>
       <button class="row set-row" data-act="import"><span class="ic">${icon('upload', 19)}</span><span class="lab">Restore from backup</span><span class="chev">${icon('chevR', 16)}</span></button>
       <button class="row set-row danger" data-act="erase"><span class="ic">${icon('trash', 19)}</span><span class="lab">Erase all data</span></button>
@@ -550,6 +559,7 @@ function renderAll() {
   if (stack.includes($('#sh-env')) && ui.env) renderEnv();
   if (stack.includes($('#sh-debt'))) renderDebt();
   if (stack.includes($('#sh-debts'))) renderDebts();
+  if (stack.includes($('#sh-reset'))) renderReset();
 }
 
 /* ---------- sheets ---------- */
@@ -916,17 +926,119 @@ function deleteEnv(id) {
 }
 
 /* ---------- backup ---------- */
+async function shareFile(file) {
+  try {
+    if (navigator.canShare && navigator.canShare({files: [file]})) { await navigator.share({files: [file], title: file.name}); return true; }
+  } catch (e) { if (e.name === 'AbortError') return false; }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(file); a.download = file.name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  return true;
+}
 async function exportData() {
   const name = `kharcha-backup-${today()}.json`;
   const file = new File([JSON.stringify({app: 'kharcha', exported: new Date().toISOString(), ...S})], name, {type: 'application/json'});
-  try {
-    if (navigator.canShare && navigator.canShare({files: [file]})) { await navigator.share({files: [file], title: name}); return markBackup(); }
-  } catch (e) { if (e.name === 'AbortError') return; }
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(file); a.download = name;
-  document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
-  markBackup();
+  if (await shareFile(file)) markBackup();
+}
+
+/* ---------- new month: reset envelopes ---------- */
+function openReset() {
+  const sel = {}, target = {};
+  for (const b of live()) { sel[b.id] = !!b.budget; target[b.id] = b.budget || b.resetTo || 0; }
+  const others = live().filter(b => !sel[b.id]);
+  ui.reset = {sel, target, dest: (others.find(b => b.goal) || others[0] || {id: 'remove'}).id};
+  renderReset(); openSheet('#sh-reset');
+}
+function renderReset() {
+  const r = ui.reset, m = thisYM(), env = live();
+  if (r.dest !== 'remove' && (r.sel[r.dest] || !bucket(r.dest))) r.dest = (env.find(b => !r.sel[b.id]) || {id: 'remove'}).id;
+  const chosen = env.filter(b => r.sel[b.id]);
+  const leftover = chosen.reduce((v, b) => v + Math.max(0, bal(b.id)), 0);
+  $('#resetBody').innerHTML = `
+    <div class="e-top"><button class="ibtn" data-act="close" aria-label="Close">${icon('x')}</button><span class="sheet-title">New month</span><span style="width:40px"></span></div>
+    <div class="sync-hero"><span class="tx-ic" style="--c:#4E918C">${icon('reset', 22)}</span>
+      <h3>Start ${ymLabel(m, true)}<br><em>fresh.</em></h3>
+      <p>Each envelope you tick is set to the amount on the right. Past entries stay in history.</p></div>
+    <div class="group">${env.map(b => { const on = r.sel[b.id]; return `
+      <div class="row rrow ${on ? 'on' : ''}" style="--c:${b.c}">
+        <button class="rtick" data-act="reset-tick" data-id="${b.id}" aria-label="Select ${esc(b.n)}">${on ? icon('check', 16) : ''}</button>
+        <button class="rname" data-act="reset-tick" data-id="${b.id}"><b>${esc(b.n)}</b><small>Now ${money(bal(b.id))}</small></button>
+        <input class="bare r" data-rt="${b.id}" inputmode="decimal" value="${r.target[b.id] ? rupees(r.target[b.id]) : ''}" placeholder="₹0" ${on ? '' : 'disabled'} aria-label="New amount for ${esc(b.n)}">
+      </div>`; }).join('')}</div>
+    ${leftover ? `<div class="e-lbl" style="margin-top:22px">Leftover ${rupees(leftover)} goes to</div>
+    <div class="chips"><button class="chip ${r.dest === 'remove' ? 'on' : ''}" data-act="reset-dest" data-id="remove">Remove it</button>${env.filter(b => !r.sel[b.id]).map(b => `<button class="chip ${r.dest === b.id ? 'on' : ''}" data-act="reset-dest" data-id="${b.id}" style="--c:${b.c}"><span class="sw"></span>${esc(b.n)}</button>`).join('')}</div>` : ''}
+    <p class="foot">An overspent envelope is cleared to zero before its new amount goes in.</p>
+    <button class="btn pri" style="margin-top:20px" data-act="reset-go" ${chosen.length ? '' : 'disabled'}>${chosen.length ? `Reset ${chosen.length} envelope${chosen.length > 1 ? 's' : ''}` : 'Pick an envelope'}</button>`;
+}
+function resetGo() {
+  const r = ui.reset, m = thisYM(), label = ymLabel(m, true), d = today(), undo = snapshot();
+  let t = Date.now();
+  const ids = live().filter(b => r.sel[b.id]).map(b => b.id);
+  for (const id of ids) {
+    const b = bucket(id), v = bal(id), T = r.target[id] || 0;
+    if (v > 0) S.txns.push(r.dest === 'remove'
+      ? {id: uid(), k: 'adj', b: id, a: -v, n: `Leftover removed (${label} reset)`, d, t: t++}
+      : {id: uid(), k: 'mv', b: id, to: r.dest, a: v, n: `Leftover from ${b.n}`, d, t: t++});
+    else if (v < 0) S.txns.push({id: uid(), k: 'adj', b: id, a: -v, n: `Overspend cleared (${label} reset)`, d, t: t++});
+    if (T > 0) S.txns.push({id: uid(), k: 'in', b: id, a: T, n: `${label} reset`, d, t: t++});
+    b.resetTo = T; b.u = Date.now();
+  }
+  S.resets = S.resets || {}; S.resets[m] = Date.now();
+  save(); closeAll(); renderAll();
+  toast(`${ids.length} envelope${ids.length > 1 ? 's' : ''} reset for ${label}`, undo);
+}
+
+/* ---------- monthly report (CSV) ---------- */
+function monthCSV(m) {
+  const start = m + '-01', next = shiftYM(m, 1) + '-01';
+  const inM = S.txns.filter(t => t.d >= start && t.d < next).sort((a, b) => a.d < b.d ? -1 : a.d > b.d ? 1 : a.t - b.t);
+  const q = v => { const x = String(v ?? ''); return /[",\n]/.test(x) ? `"${x.replace(/"/g, '""')}"` : x; };
+  const r = p => (p / 100).toFixed(2);
+  const before = id => S.txns.reduce((v, t) => {
+    if (t.d >= start) return v;
+    if (t.b === id) v += t.k === 'in' || t.k === 'adj' ? t.a : -t.a;
+    if (t.to === id && t.k !== 'in') v += t.a;
+    return v;
+  }, 0);
+  const rows = [[`Kharcha report: ${ymLabel(m)}`], [`Downloaded ${new Date().toLocaleString('en-IN')}`], []];
+  rows.push(['Envelope', 'Start of month', 'Added', 'Spent', 'Moved/lent in', 'Moved/lent out', 'Reset adjustments', 'End of month']);
+  const tot = [0, 0, 0, 0, 0, 0, 0];
+  for (const b of S.buckets) {
+    const st = before(b.id);
+    let add = 0, sp = 0, mi = 0, mo = 0, adj = 0;
+    for (const t of inM) {
+      if (t.k === 'in' && t.b === b.id) add += t.a;
+      else if (t.k === 'out' && t.b === b.id) sp += t.a;
+      else if (t.k === 'adj' && t.b === b.id) adj += t.a;
+      else if (t.k !== 'in' && t.k !== 'out' && t.k !== 'adj') { if (t.b === b.id) mo += t.a; if (t.to === b.id) mi += t.a; }
+    }
+    if (!st && !add && !sp && !mi && !mo && !adj) continue;
+    const end = st + add - sp + mi - mo + adj;
+    [st, add, sp, mi, mo, adj, end].forEach((v, i) => { tot[i] += v; });
+    rows.push([b.n + (b.closed ? ' (closed)' : ''), r(st), r(add), r(sp), r(mi), r(mo), r(adj), r(end)]);
+  }
+  rows.push(['Total', ...tot.map(r)], []);
+  const byCat = {};
+  inM.filter(t => t.k === 'out').forEach(t => { const k = catOf(t.cat).n; byCat[k] = (byCat[k] || 0) + t.a; });
+  const spent = Object.values(byCat).reduce((a, b) => a + b, 0);
+  rows.push(['Spending by category', 'Amount', 'Share']);
+  Object.entries(byCat).sort((a, b) => b[1] - a[1]).forEach(([k, v]) => rows.push([k, r(v), Math.round(v / spent * 100) + '%']));
+  rows.push(['Total spent', r(spent)], []);
+  const kind = {out: 'Spent', in: 'Added', mv: 'Moved', loan: 'Lent', repay: 'Repaid', adj: 'Reset adjustment'};
+  rows.push(['Date', 'Type', 'From / envelope', 'To', 'Category', 'Note', 'Amount (₹)']);
+  for (const t of inM) {
+    const amt = t.k === 'out' ? -t.a : t.a;
+    rows.push([t.d, kind[t.k] || t.k, party(t.b).n, t.to ? party(t.to).n : '', t.k === 'out' ? catOf(t.cat).n : '', t.n || '', r(amt)]);
+  }
+  return '﻿' + rows.map(row => row.map(q).join(',')).join('\r\n');
+}
+async function downloadReport(m) {
+  if (m >= thisYM()) { toast(`${ymLabel(m, true)}’s report is ready on 1 ${ymLabel(shiftYM(m, 1), true)}`); return; }
+  const file = new File([monthCSV(m)], `kharcha-${m}.csv`, {type: 'text/csv'});
+  if (!(await shareFile(file))) return;
+  S.reports = S.reports || {}; S.reports[m] = Date.now();
+  save(); renderAll(); toast(`${ymLabel(m)} report downloaded`);
 }
 function markBackup() { S.lastBackup = Date.now(); save(); renderSettings(); toast('Backup exported'); }
 $('#file').addEventListener('change', async e => {
@@ -1003,7 +1115,15 @@ document.addEventListener('click', e => {
   switch (el.dataset.act) {
     case 'tab': setTab(el.dataset.v); break;
     case 'add': openEntry(); break;
-    case 'edit': { const t = S.txns.find(x => x.id === id); if (t) openEntry(t); break; }
+    case 'edit': {
+      const t = S.txns.find(x => x.id === id);
+      if (t && t.k === 'adj') {
+        if (confirm('This is a reset adjustment. Delete it?')) { const undo = snapshot(); S.txns = S.txns.filter(x => x.id !== t.id); S.del[t.id] = Date.now(); save(); renderAll(); toast('Adjustment deleted', undo); }
+        break;
+      }
+      if (t) openEntry(t);
+      break;
+    }
     case 'env': openEnv(id); break;
     case 'new-env': openEnv(null); break;
     case 'add-to': openEntry(null, {from: id}); break;
@@ -1045,6 +1165,13 @@ document.addEventListener('click', e => {
       save(); renderAll(); toast(`${b.n} is now ${rupees(bal(id))}`, undo); break;
     }
     case 'dismiss': S.dismiss[thisYM() + ':' + id] = 1; save(); renderHome(); break;
+    case 'dismiss-nm': S.dismiss[thisYM() + ':nm'] = 1; save(); renderHome(); break;
+    case 'reset-open': openReset(); break;
+    case 'reset-tick': ui.reset.sel[id] = !ui.reset.sel[id]; renderReset(); break;
+    case 'reset-dest': ui.reset.dest = id; renderReset(); break;
+    case 'reset-go': resetGo(); break;
+    case 'report': downloadReport(el.dataset.m); break;
+    case 'reports': ui.im = shiftYM(thisYM(), -1); setTab('insights'); renderInsights(); break;
     case 'msw': {
       const k = el.dataset.for === 'act' ? 'am' : 'im';
       const next = shiftYM(ui[k], +el.dataset.dir);
@@ -1082,6 +1209,13 @@ $('#eNote').addEventListener('input', renderSugs);
 $('#eNote').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); } });
 $('#eDate').addEventListener('change', () => { renderDate(); });
 document.addEventListener('change', e => {
+  const rt = e.target.dataset && e.target.dataset.rt;
+  if (rt && ui.reset) {
+    const v = parseAmt(e.target.value);
+    if (isNaN(v) || v < 0) { shake(e.target.closest('.row')); return; }
+    ui.reset.target[rt] = v; e.target.value = v ? rupees(v) : '';
+    return;
+  }
   const f = e.target.dataset && e.target.dataset.ef; if (!f || !ui.env) return;
   const b = bucket(ui.env);
   if (f === 'n') { const v = e.target.value.trim(); if (v) b.n = v; }
