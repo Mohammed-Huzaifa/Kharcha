@@ -272,7 +272,7 @@ function bal(id, skip) {
 }
 const spentIn = (id, ym) => S.txns.reduce((v, t) => v + (t.k === 'out' && (!id || t.b === id) && t.d.startsWith(ym) ? t.a : 0), 0);
 const addedIn = (id, ym) => S.txns.reduce((v, t) => v + (t.d.startsWith(ym) && ((t.k === 'in' && (!id || t.b === id)) || (id && t.k !== 'in' && t.k !== 'out' && t.to === id)) ? t.a : 0), 0);
-const totalBal = () => S.buckets.reduce((v, b) => v + bal(b.id), 0);
+const totalBal = () => live().reduce((v, b) => v + bal(b.id), 0);
 const live = () => S.buckets.filter(b => !b.closed);
 const SELF = {id: 'self', n: 'You', c: '#8A857A'};
 const party = id => id === 'self' ? SELF : (bucket(id) || {id, n: '—', c: '#999'});
@@ -407,7 +407,21 @@ function envRow(b) {
     ${info.pct !== null ? `<span class="prog ${info.over ? 'over' : ''}"><i style="width:${Math.min(100, info.pct * 100).toFixed(1)}%"></i></span>` : ''}
   </button>`;
 }
+// A closed envelope should hold nothing; if one does (e.g. its closing move was deleted), say so.
+function strayCards() {
+  return S.buckets.filter(b => b.closed && bal(b.id) !== 0).map(b => {
+    const v = bal(b.id);
+    return `<div class="banner" style="--c:${b.c}">
+      <span class="tx-ic">${icon('wallet', 19)}</span>
+      <div><b>${esc(b.n)} is closed but ${v > 0 ? `still holds ${rupees(v)}` : `is ${rupees(-v)} short`}</b><p>It isn’t counted in your total. Move it into an envelope, or remove it.</p>
+      <div class="banner-a"><button class="pill pri" data-act="fix-closed" data-id="${b.id}">${v > 0 ? 'Move it' : 'Cover it'}</button><button class="pill" data-act="drop-closed" data-id="${b.id}">Remove it</button></div></div>
+    </div>`;
+  }).join('');
+}
 function banners() {
+  return strayCards() + monthCard();
+}
+function monthCard() {
   const m = thisYM(), prev = shiftYM(m, -1);
   if (S.dismiss[m + ':nm'] || !S.txns.some(t => t.d < m + '-01')) return '';
   const resetDone = (S.resets || {})[m], reported = (S.reports || {})[prev];
@@ -1167,6 +1181,14 @@ document.addEventListener('click', e => {
     case 'dismiss': S.dismiss[thisYM() + ':' + id] = 1; save(); renderHome(); break;
     case 'dismiss-nm': S.dismiss[thisYM() + ':nm'] = 1; save(); renderHome(); break;
     case 'reset-open': openReset(); break;
+    case 'fix-closed': startClose(id); break;
+    case 'drop-closed': {
+      const b = bucket(id), v = bal(id);
+      if (!confirm(`Remove ${money(v)} from ${b.n}? It won’t go into any envelope.`)) break;
+      const undo = snapshot();
+      S.txns.push({id: uid(), k: 'adj', b: id, a: -v, n: `Cleared closed ${b.n}`, d: today(), t: Date.now()});
+      save(); renderAll(); toast(`${b.n} cleared`, undo); break;
+    }
     case 'reset-tick': ui.reset.sel[id] = !ui.reset.sel[id]; renderReset(); break;
     case 'reset-dest': ui.reset.dest = id; renderReset(); break;
     case 'reset-go': resetGo(); break;
